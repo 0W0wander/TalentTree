@@ -14,6 +14,7 @@ import {
   withUniqueIcons,
 } from "@/lib/presets";
 import { loadState, saveState, exportState, importState } from "@/lib/storage";
+import { applyIconZip, buildIconZip } from "@/lib/iconPack";
 import { organizeMap } from "@/lib/layout";
 import {
   moveSubtreeToSpec,
@@ -44,6 +45,7 @@ export default function Page() {
   const [specTarget, setSpecTarget] = useState<Spec | null>(null);
   const [viewEpoch, setViewEpoch] = useState(0);
   const fileRef = useRef<HTMLInputElement>(null);
+  const iconPackRef = useRef<HTMLInputElement>(null);
   const specScrollRef = useRef<HTMLDivElement>(null);
   const dragSpecIdRef = useRef<string | null>(null);
   const skipSpecClickRef = useRef(false);
@@ -588,6 +590,21 @@ export default function Page() {
     URL.revokeObjectURL(url);
   }
 
+  async function doExportIcons() {
+    const packed = await buildIconZip(map);
+    if (!packed) {
+      alert("No uploaded icons to export yet. The built-in icons stay with the app.");
+      return;
+    }
+    const blob = new Blob([Uint8Array.from(packed)], { type: "application/zip" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${map.title.replace(/\s+/g, "-").toLowerCase() || "talent-tree"}-icons.zip`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   function onImportFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -601,6 +618,30 @@ export default function Page() {
     };
     reader.readAsText(file);
     e.target.value = "";
+  }
+
+  async function onImportIcons(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const result = applyIconZip(map, bytes);
+      setMap(result.map);
+      if (result.applied === 0) {
+        alert("No icons in that zip matched a box on this tree.");
+        return;
+      }
+      const skipped =
+        result.skipped > 0
+          ? ` ${result.skipped} did not match anything here.`
+          : "";
+      alert(
+        `Restored ${result.applied} icon${result.applied === 1 ? "" : "s"}.${skipped}`
+      );
+    } catch {
+      alert("That file is not an icon pack.");
+    }
   }
 
   if (!loaded) {
@@ -728,14 +769,23 @@ export default function Page() {
             <IconBtn title="Organize" onClick={organize}>
               <OrganizeIcon />
             </IconBtn>
-            <IconBtn title="Export" onClick={doExport}>
+            <IconBtn title="Export tree" onClick={doExport}>
               <ExportIcon />
             </IconBtn>
             <IconBtn
-              title="Import"
+              title="Import tree"
               onClick={() => fileRef.current?.click()}
             >
               <ImportIcon />
+            </IconBtn>
+            <IconBtn title="Export icons" onClick={() => void doExportIcons()}>
+              <ExportIconsIcon />
+            </IconBtn>
+            <IconBtn
+              title="Import icons"
+              onClick={() => iconPackRef.current?.click()}
+            >
+              <ImportIconsIcon />
             </IconBtn>
             <IconBtn
               title="Reset to default tree"
@@ -846,6 +896,13 @@ export default function Page() {
         accept="application/json"
         className="hidden"
         onChange={onImportFile}
+      />
+      <input
+        ref={iconPackRef}
+        type="file"
+        accept=".zip,application/zip"
+        className="hidden"
+        onChange={(e) => void onImportIcons(e)}
       />
 
       {target && (
@@ -992,6 +1049,26 @@ function ImportIcon() {
       <path d="M8 3.5v7" />
       <path d="M5 8.5l3 3 3-3" />
       <path d="M3.5 12.5h9" />
+    </Ico>
+  );
+}
+
+function ExportIconsIcon() {
+  return (
+    <Ico>
+      <rect x="2.5" y="5.5" width="7" height="7" rx="1" />
+      <path d="M11 3.5v4" />
+      <path d="M9.2 5.2L11 3.5l1.8 1.7" />
+    </Ico>
+  );
+}
+
+function ImportIconsIcon() {
+  return (
+    <Ico>
+      <rect x="2.5" y="5.5" width="7" height="7" rx="1" />
+      <path d="M11 7.5v4" />
+      <path d="M9.2 9.8L11 11.5l1.8-1.7" />
     </Ico>
   );
 }
