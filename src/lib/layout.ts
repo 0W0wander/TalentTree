@@ -364,7 +364,7 @@ export function organizeMap(map: MindMap): MindMap {
     layoutVersion: LAYOUT_VERSION,
     nodes: map.nodes.map((n) => {
       const p = pos.get(n.id);
-      return p ? { ...n, x: Math.round(p.x), y: Math.round(p.y) } : n;
+      return p && !n.detached ? { ...n, x: Math.round(p.x), y: Math.round(p.y) } : n;
     }),
   };
 }

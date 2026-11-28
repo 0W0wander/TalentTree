@@ -32,6 +32,8 @@ export type MapNode = {
   /** World-space position of the box's top-left corner. */
   x: number;
   y: number;
+  /** Cut free of the star. Drawn at x,y until it is attached again. */
+  detached?: boolean;
   /** Optional fixed width override (px). */
   w?: number;
 };

@@ -81,8 +81,10 @@ type Props = {
   onCreateLinked: (from: string, x: number, y: number, kind?: EdgeKind) => void;
   /** Drag from the parent icon onto the icon that should hang under it. */
   onConnect: (from: string, to: string) => void;
-  /** Cut the solid spoke that leads into this icon. */
-  onCut: (childId: string) => void;
+  /** Cut the spoke into this icon and leave it floating at x, y. */
+  onCut: (childId: string, x: number, y: number) => void;
+  /** Park a floating icon after it is dragged onto empty space. */
+  onPlace: (id: string, x: number, y: number) => void;
   onDeleteEdge: (id: string) => void;
   onDeleteNode: (id: string) => void;
   onSetStatus: (id: string, status: NodeStatus) => void;
@@ -100,6 +102,7 @@ export default function StarCanvas({
   onCreateLinked,
   onConnect,
   onCut,
+  onPlace,
   onDeleteEdge,
   onDeleteNode,
   onSetStatus,
@@ -169,7 +172,7 @@ export default function StarCanvas({
       childrenOf.get(e.from)!.push(e.to);
       hasParent.add(e.to);
     }
-    const roots = nodes.filter((n) => !hasParent.has(n.id));
+    const roots = nodes.filter((n) => !hasParent.has(n.id) && !n.detached);
     roots.sort((a, b) => {
       const sa = specOrder.get(a.specId ?? "") ?? 99;
       const sb = specOrder.get(b.specId ?? "") ?? 99;
@@ -281,7 +284,9 @@ export default function StarCanvas({
   );
 
   /* ---------------- radial layout ---------------- */
+  const prevDetachedRef = useRef<Set<string>>(new Set());
   const prevEdgesRef = useRef<Set<string> | null>(null);
+  const prevStructureRef = useRef("");
   const prevLayoutRef = useRef<{
     placed: Map<string, Placed>;
     parentOf: Map<string, string>;
@@ -298,16 +303,31 @@ export default function StarCanvas({
         .map((e) => `${e.from}->${e.to}`)
     );
     const prevEdges = prevEdgesRef.current;
+    const detachedNow = new Set(
+      nodes.filter((n) => n.detached).map((n) => n.id)
+    );
+    const newlyDetached = [...detachedNow].filter(
+      (id) => !prevDetachedRef.current.has(id)
+    );
     const onlyCut =
       prevEdges != null &&
       prevLayoutRef.current != null &&
       edgeIds.size < prevEdges.size &&
       [...edgeIds].every((id) => prevEdges.has(id));
+    const structureKey = `${[...expanded].sort().join(",")}|${[...goalFocus].sort().join(",")}`;
+    const freeze =
+      prevLayoutRef.current != null && (onlyCut || newlyDetached.length > 0);
     prevEdgesRef.current = edgeIds;
-    if (onlyCut && prevLayoutRef.current) {
+    prevDetachedRef.current = detachedNow;
+    if (freeze && prevLayoutRef.current) {
       floatedRef.current = true;
+      prevStructureRef.current = structureKey;
       const kept = new Map(prevLayoutRef.current.parentOf);
       for (const [child, parent] of kept) {
+        if (newlyDetached.includes(child)) {
+          kept.delete(child);
+          continue;
+        }
         if (parent === SYNTH) continue;
         if (!edgeIds.has(`${parent}->${child}`)) kept.delete(child);
       }
@@ -323,6 +343,46 @@ export default function StarCanvas({
       };
       prevLayoutRef.current = frozen;
       return frozen;
+    }
+    floatedRef.current = false;
+    const sameEdges =
+      prevEdges != null &&
+      edgeIds.size === prevEdges.size &&
+      [...edgeIds].every((id) => prevEdges.has(id));
+    const sameStructure = prevStructureRef.current === structureKey;
+    prevStructureRef.current = structureKey;
+    if (
+      sameEdges &&
+      sameStructure &&
+      prevLayoutRef.current &&
+      detachedNow.size > 0
+    ) {
+      floatedRef.current = true;
+      const prev = prevLayoutRef.current;
+      const nudged = new Map(prev.placed);
+      for (const n of nodes) {
+        if (!n.detached) continue;
+        const old = nudged.get(n.id);
+        if (!old) continue;
+        const dx = n.x - old.x;
+        const dy = n.y - old.y;
+        if (dx === 0 && dy === 0) continue;
+        const stack = [n.id];
+        const seen = new Set<string>();
+        while (stack.length) {
+          const id = stack.pop()!;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          const spot = nudged.get(id);
+          if (spot) nudged.set(id, { ...spot, x: spot.x + dx, y: spot.y + dy });
+          for (const kid of childrenOf.get(id) ?? []) {
+            if (!nodeById.get(kid)?.detached) stack.push(kid);
+          }
+        }
+      }
+      const moved = { ...prev, placed: nudged };
+      prevLayoutRef.current = moved;
+      return moved;
     }
     floatedRef.current = false;
     const placed = new Map<string, Placed>();
@@ -403,6 +463,36 @@ export default function StarCanvas({
       place(k, 1, mid - half, mid + half);
     });
 
+    const FLOAT_STEP = 150;
+    const placeFloat = (id: string, x: number, y: number) => {
+      if (placed.has(id)) return;
+      placed.set(id, {
+        id,
+        depth: 1,
+        x,
+        y,
+        r: radiusOf(id, false),
+      });
+      if (!isExpanded(id)) return;
+      const kids = (childrenOf.get(id) ?? []).filter((kid) => {
+        const child = nodeById.get(kid);
+        return child && !child.detached;
+      });
+      kids.forEach((kid, i) => {
+        const ang = -Math.PI / 2 + ((i + 0.5) / kids.length) * Math.PI * 2;
+        parentOf.set(kid, id);
+        placeFloat(
+          kid,
+          x + Math.cos(ang) * FLOAT_STEP,
+          y + Math.sin(ang) * FLOAT_STEP
+        );
+      });
+    };
+    for (const n of nodes) {
+      if (!n.detached || placed.has(n.id)) continue;
+      placeFloat(n.id, n.x, n.y);
+    }
+
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
@@ -427,10 +517,50 @@ export default function StarCanvas({
     };
     prevLayoutRef.current = fresh;
     return fresh;
-  }, [edges, nodes, synthetic, center, centerChildren, visibleChildren, nodeById]);
+  }, [edges, nodes, synthetic, center, centerChildren, visibleChildren, nodeById, childrenOf, expanded, goalFocus]);
 
-  const placedRef = useRef(placed);
-  placedRef.current = placed;
+  const [floatDrag, setFloatDrag] = useState<{
+    id: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const floatDragRef = useRef<{
+    id: string;
+    sx: number;
+    sy: number;
+    ox: number;
+    oy: number;
+    x: number;
+    y: number;
+    moved: boolean;
+  } | null>(null);
+  const onPlaceRef = useRef(onPlace);
+  const onConnectRef = useRef(onConnect);
+  onPlaceRef.current = onPlace;
+  onConnectRef.current = onConnect;
+
+  const viewPlaced = useMemo(() => {
+    if (!floatDrag) return placed;
+    const origin = placed.get(floatDrag.id);
+    if (!origin) return placed;
+    const dx = floatDrag.x - origin.x;
+    const dy = floatDrag.y - origin.y;
+    const next = new Map(placed);
+    const stack = [floatDrag.id];
+    const seen = new Set<string>();
+    while (stack.length) {
+      const id = stack.pop()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const spot = next.get(id);
+      if (spot) next.set(id, { ...spot, x: spot.x + dx, y: spot.y + dy });
+      for (const kid of childrenOf.get(id) ?? []) stack.push(kid);
+    }
+    return next;
+  }, [placed, floatDrag, childrenOf]);
+
+  const placedRef = useRef(viewPlaced);
+  placedRef.current = viewPlaced;
 
   function clientToWorld(clientX: number, clientY: number) {
     const canvas = canvasRef.current;
@@ -509,6 +639,17 @@ export default function StarCanvas({
   /* ---------------- pan + zoom ---------------- */
   useEffect(() => {
     function onMove(e: PointerEvent) {
+      const moving = floatDragRef.current;
+      if (moving) {
+        const sc = viewRef.current.scale || 1;
+        moving.x = moving.ox + (e.clientX - moving.sx) / sc;
+        moving.y = moving.oy + (e.clientY - moving.sy) / sc;
+        if (Math.hypot(e.clientX - moving.sx, e.clientY - moving.sy) > 4) {
+          moving.moved = true;
+        }
+        setFloatDrag({ id: moving.id, x: moving.x, y: moving.y });
+        return;
+      }
       const d = pan.current;
       if (!d) return;
       const dx = e.clientX - d.sx;
@@ -516,7 +657,32 @@ export default function StarCanvas({
       if (Math.abs(dx) > 3 || Math.abs(dy) > 3) d.moved = true;
       setView((v) => ({ ...v, x: d.ox + dx, y: d.oy + dy }));
     }
-    function onUp() {
+    function onUp(e: PointerEvent) {
+      const moving = floatDragRef.current;
+      if (moving) {
+        floatDragRef.current = null;
+        setFloatDrag(null);
+        if (moving.moved) {
+          suppressClick.current = true;
+          const w = (() => {
+            const canvas = canvasRef.current;
+            if (!canvas) return { x: moving.x, y: moving.y };
+            const rect = canvas.getBoundingClientRect();
+            const v = viewRef.current;
+            return {
+              x: (e.clientX - rect.left - v.x) / v.scale,
+              y: (e.clientY - rect.top - v.y) / v.scale,
+            };
+          })();
+          const over = hitAt(w.x, w.y, moving.id);
+          if (over) onConnectRef.current(over, moving.id);
+          else onPlaceRef.current(moving.id, moving.x, moving.y);
+          window.setTimeout(() => {
+            suppressClick.current = false;
+          }, 80);
+        }
+        return;
+      }
       pan.current = null;
       setPanning(false);
     }
@@ -710,7 +876,7 @@ export default function StarCanvas({
   }
 
   function addStep(parentId: string) {
-    const p = placed.get(parentId);
+    const p = viewPlaced.get(parentId);
     const wx = p ? p.x : 0;
     const wy = p ? p.y + 120 : 120;
     onCreateLinked(parentId, wx, wy, "down");
@@ -720,7 +886,7 @@ export default function StarCanvas({
 
   /* ---------------- icon + helpers ---------------- */
   function iconFor(id: string, isCentre: boolean): string {
-    if (isCentre && synthetic) {
+    if (isCentre && id === SYNTH) {
       return synthSpec ? resolveIcon(synthSpec.icon) : "/assets/dragon-crest.png";
     }
     const node = nodeById.get(id);
@@ -733,7 +899,7 @@ export default function StarCanvas({
   }
 
   function labelFor(id: string, isCentre: boolean): string {
-    if (isCentre && synthetic) return title;
+    if (isCentre && id === SYNTH) return title;
     const node = nodeById.get(id);
     return node?.title?.trim() || "Untitled";
   }
@@ -771,11 +937,11 @@ export default function StarCanvas({
     real: boolean;
   };
   const lines: Line[] = [];
-  placed.forEach((c) => {
-    if (c.id === center) return;
+  viewPlaced.forEach((c) => {
+    if (c.id === layoutCenter) return;
     const parentId = parentOf.get(c.id);
     if (!parentId) return;
-    const p = placed.get(parentId);
+    const p = viewPlaced.get(parentId);
     if (!p) return;
     const dx = c.x - p.x;
     const dy = c.y - p.y;
@@ -800,8 +966,8 @@ export default function StarCanvas({
   const bonds: Bond[] = [];
   for (const edge of edges) {
     if (!isSideEdge(edge)) continue;
-    const a = placed.get(edge.from);
-    const b = placed.get(edge.to);
+    const a = viewPlaced.get(edge.from);
+    const b = viewPlaced.get(edge.to);
     if (!a || !b) continue;
     const dx = b.x - a.x;
     const dy = b.y - a.y;
@@ -823,7 +989,7 @@ export default function StarCanvas({
 
   let preview: { x1: number; y1: number; x2: number; y2: number } | null = null;
   if (link) {
-    const from = placed.get(link.from);
+    const from = viewPlaced.get(link.from);
     if (from) {
       const dx = link.x - from.x;
       const dy = link.y - from.y;
@@ -837,7 +1003,7 @@ export default function StarCanvas({
     }
   }
 
-  const placedList = Array.from(placed.values()).sort((a, b) => a.depth - b.depth);
+  const placedList = Array.from(viewPlaced.values()).sort((a, b) => a.depth - b.depth);
   const ctxNode = ctxMenu ? nodeById.get(ctxMenu.id) : undefined;
   const ctxIsLabel = ctxNode ? isLabel(ctxNode) : false;
   const ctxHasKids = ctxMenu ? (childrenOf.get(ctxMenu.id) ?? []).length > 0 : false;
@@ -899,28 +1065,26 @@ export default function StarCanvas({
                 x2={l.x2}
                 y2={l.y2}
               />
-              {l.real && (
-                <line
-                  className="star-edge hit"
-                  x1={l.x1}
-                  y1={l.y1}
-                  x2={l.x2}
-                  y2={l.y2}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setCtxMenu(null);
-                    setEdgeMenu({
-                      childId: l.id,
-                      x: e.clientX,
-                      y: e.clientY,
-                    });
-                  }}
-                >
-                  <title>Right-click to cut this line</title>
-                </line>
-              )}
+              <line
+                className="star-edge hit"
+                x1={l.x1}
+                y1={l.y1}
+                x2={l.x2}
+                y2={l.y2}
+                onPointerDown={(e) => e.stopPropagation()}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setCtxMenu(null);
+                  setEdgeMenu({
+                    childId: l.id,
+                    x: e.clientX,
+                    y: e.clientY,
+                  });
+                }}
+              >
+                <title>Right-click to cut this line</title>
+              </line>
             </g>
           ))}
           {bonds.map((b) => (
@@ -962,8 +1126,9 @@ export default function StarCanvas({
           const cls = [
             "star-node",
             isCentre ? "is-center" : "",
-            synthetic && isCentre && !synthSpec ? "is-synthetic" : "",
+            p.id === SYNTH && !synthSpec ? "is-synthetic" : "",
             node && isLabel(node) ? "is-label" : "",
+            node?.detached ? "is-floating" : "",
             !isCentre ? status : "",
             canOpen ? "can-open" : "",
             open ? "is-open" : "",
@@ -980,7 +1145,7 @@ export default function StarCanvas({
               role="button"
               tabIndex={0}
               aria-label={labelFor(p.id, isCentre)}
-              draggable={p.id !== SYNTH}
+              draggable={p.id !== SYNTH && !node?.detached}
               style={{
                 left: p.x - p.r,
                 top: p.y - p.r,
@@ -992,6 +1157,21 @@ export default function StarCanvas({
                   e.preventDefault();
                   e.stopPropagation();
                   focusGoals(p.id);
+                  return;
+                }
+                if (e.button === 0 && node?.detached) {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  floatDragRef.current = {
+                    id: p.id,
+                    sx: e.clientX,
+                    sy: e.clientY,
+                    ox: p.x,
+                    oy: p.y,
+                    x: p.x,
+                    y: p.y,
+                    moved: false,
+                  };
                   return;
                 }
                 e.stopPropagation();
@@ -1158,7 +1338,7 @@ export default function StarCanvas({
             onClick={() => {
               const id = edgeMenu.childId;
               setEdgeMenu(null);
-              onCut(id);
+              onCut(id, viewPlaced.get(id)?.x ?? 0, viewPlaced.get(id)?.y ?? 0);
             }}
           >
             Cut line

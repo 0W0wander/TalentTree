@@ -1629,6 +1629,12 @@ button.icon-more {
 .star-canvas.is-panning {
   cursor: grabbing;
 }
+.star-node.is-floating {
+  cursor: grab;
+}
+.star-node.is-floating:active {
+  cursor: grabbing;
+}
 .star-focus-note {
   position: absolute;
   top: 12px;

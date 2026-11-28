@@ -473,17 +473,36 @@ export default function Page() {
       }
       const edges = next.edges.filter((e) => isSideEdge(e) || e.to !== to);
       edges.push({ id: newId("e"), from, to, kind: "down" });
-      return { ...next, edges };
+      return {
+        ...next,
+        edges,
+        nodes: next.nodes.map((n) =>
+          n.id === to ? { ...n, detached: false } : n
+        ),
+      };
     });
   }
 
-  /** Cut the solid spoke into this icon, so it can be attached somewhere else. */
-  function cutLine(childId: string) {
+  /** Cut the spoke into this icon and leave it floating at that spot. */
+  function cutLine(childId: string, x: number, y: number) {
     const child = goalsViewSourceId(childId);
     if (!child) return;
     setMap((m) => ({
       ...m,
+      nodes: m.nodes.map((n) =>
+        n.id === child ? { ...n, detached: true, x, y } : n
+      ),
       edges: m.edges.filter((e) => isSideEdge(e) || e.to !== child),
+    }));
+  }
+
+  function placeFloating(id: string, x: number, y: number) {
+    const src = goalsViewSourceId(id);
+    setMap((m) => ({
+      ...m,
+      nodes: m.nodes.map((n) =>
+        n.id === src ? { ...n, detached: true, x, y } : n
+      ),
     }));
   }
 
@@ -662,7 +681,7 @@ export default function Page() {
 
   const hint = editMode
     ? "Names shown. Drag from a star onto another to hang the second one under it · right-click a solid line to cut it · double-click to open a whole branch."
-    : "Drag from a star onto another to hang that star under it · right-click a solid line to cut it and leave that star where it is · middle-click a category to show its goals without leaving this view · middle-click again to restore · click to open one level · double-click to open the whole branch.";
+    : "Drag from a star onto another to hang that star under it · right-click any line to cut it, then drag that star where you want and drop it on another to connect · middle-click a category to show its goals · middle-click again to restore.";
 
   const modeGoalCount = isHabitsMode ? habitGoalCount : goalCount;
   const modeGoalsId = isHabitsMode ? HABIT_GOALS_VIEW : GOALS_VIEW;
@@ -883,6 +902,7 @@ export default function Page() {
           onCreateLinked={createLinkedBox}
           onConnect={connectNodes}
           onCut={cutLine}
+          onPlace={placeFloating}
           onDeleteEdge={deleteEdge}
           onDeleteNode={deleteNode}
           onSetStatus={setNodeStatus}
