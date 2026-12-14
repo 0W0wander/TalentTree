@@ -534,6 +534,12 @@ export default function StarCanvas({
     y: number;
     moved: boolean;
   } | null>(null);
+  const linkGesture = useRef<{
+    id: string;
+    sx: number;
+    sy: number;
+    active: boolean;
+  } | null>(null);
   const onPlaceRef = useRef(onPlace);
   const onConnectRef = useRef(onConnect);
   onPlaceRef.current = onPlace;
@@ -638,6 +644,16 @@ export default function StarCanvas({
 
   /* ---------------- pan + zoom ---------------- */
   useEffect(() => {
+    function clientToWorldEvt(clientX: number, clientY: number) {
+      const canvas = canvasRef.current;
+      if (!canvas) return { x: 0, y: 0 };
+      const rect = canvas.getBoundingClientRect();
+      const v = viewRef.current;
+      return {
+        x: (clientX - rect.left - v.x) / (v.scale || 1),
+        y: (clientY - rect.top - v.y) / (v.scale || 1),
+      };
+    }
     function onMove(e: PointerEvent) {
       const moving = floatDragRef.current;
       if (moving) {
@@ -648,6 +664,22 @@ export default function StarCanvas({
           moving.moved = true;
         }
         setFloatDrag({ id: moving.id, x: moving.x, y: moving.y });
+        return;
+      }
+      const linking = linkGesture.current;
+      if (linking) {
+        if (!linking.active) {
+          if (Math.hypot(e.clientX - linking.sx, e.clientY - linking.sy) < 8) return;
+          linking.active = true;
+          suppressClick.current = true;
+          if (clickTimer.current != null) {
+            window.clearTimeout(clickTimer.current);
+            clickTimer.current = null;
+          }
+        }
+        const w = clientToWorldEvt(e.clientX, e.clientY);
+        setLink({ from: linking.id, x: w.x, y: w.y });
+        setDropId(hitAt(w.x, w.y, linking.id));
         return;
       }
       const d = pan.current;
@@ -677,6 +709,21 @@ export default function StarCanvas({
           const over = hitAt(w.x, w.y, moving.id);
           if (over) onConnectRef.current(over, moving.id);
           else onPlaceRef.current(moving.id, moving.x, moving.y);
+          window.setTimeout(() => {
+            suppressClick.current = false;
+          }, 80);
+        }
+        return;
+      }
+      const linking = linkGesture.current;
+      if (linking) {
+        linkGesture.current = null;
+        if (linking.active) {
+          const w = clientToWorldEvt(e.clientX, e.clientY);
+          const over = hitAt(w.x, w.y, linking.id);
+          if (over) onConnectRef.current(linking.id, over);
+          setLink(null);
+          setDropId(null);
           window.setTimeout(() => {
             suppressClick.current = false;
           }, 80);
@@ -1145,7 +1192,7 @@ export default function StarCanvas({
               role="button"
               tabIndex={0}
               aria-label={labelFor(p.id, isCentre)}
-              draggable={p.id !== SYNTH && !node?.detached}
+              draggable={false}
               style={{
                 left: p.x - p.r,
                 top: p.y - p.r,
@@ -1159,8 +1206,9 @@ export default function StarCanvas({
                   focusGoals(p.id);
                   return;
                 }
-                if (e.button === 0 && node?.detached) {
-                  e.stopPropagation();
+                if (e.button !== 0) return;
+                e.stopPropagation();
+                if (node?.detached) {
                   e.preventDefault();
                   floatDragRef.current = {
                     id: p.id,
@@ -1172,52 +1220,23 @@ export default function StarCanvas({
                     y: p.y,
                     moved: false,
                   };
+                  linkGesture.current = null;
                   return;
                 }
-                e.stopPropagation();
+                if (p.id !== SYNTH) {
+                  linkGesture.current = {
+                    id: p.id,
+                    sx: e.clientX,
+                    sy: e.clientY,
+                    active: false,
+                  };
+                }
               }}
               onAuxClick={(e) => {
                 if (e.button === 1) {
                   e.preventDefault();
                   e.stopPropagation();
                 }
-              }}
-              onDragStart={(e) => {
-                if (p.id === SYNTH) {
-                  e.preventDefault();
-                  return;
-                }
-                dragFrom.current = p.id;
-                e.dataTransfer.setData("text/plain", p.id);
-                e.dataTransfer.effectAllowed = "link";
-                const blank = new Image();
-                blank.src =
-                  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
-                e.dataTransfer.setDragImage(blank, 0, 0);
-                suppressClick.current = true;
-                if (clickTimer.current != null) {
-                  window.clearTimeout(clickTimer.current);
-                  clickTimer.current = null;
-                }
-                setLink({ from: p.id, x: p.x, y: p.y });
-              }}
-              onDragEnd={clearDrag}
-              onDragOver={(e) => {
-                const from = dragFrom.current;
-                if (!from || from === p.id || p.id === SYNTH) return;
-                e.preventDefault();
-                e.stopPropagation();
-                const w = clientToWorld(e.clientX, e.clientY);
-                setLink({ from, x: w.x, y: w.y });
-                setDropId(p.id);
-              }}
-              onDrop={(e) => {
-                const from = dragFrom.current;
-                if (!from || from === p.id || p.id === SYNTH) return;
-                e.preventDefault();
-                e.stopPropagation();
-                attach(from, p.id);
-                clearDrag();
               }}
               onClick={(e) => {
                 e.stopPropagation();
@@ -1384,6 +1403,22 @@ export default function StarCanvas({
               }}
             >
               {isExpanded(ctxMenu.id) ? "Collapse" : "Expand"}
+            </button>
+          )}
+          {ctxMenu.id !== layoutCenter &&
+            ctxMenu.id !== center &&
+            !ctxNode.detached && (
+            <button
+              type="button"
+              className="node-menu-item"
+              onClick={() => {
+                const id = ctxMenu.id;
+                const spot = viewPlaced.get(id);
+                setCtxMenu(null);
+                onCut(id, spot?.x ?? 0, spot?.y ?? 0);
+              }}
+            >
+              Disconnect
             </button>
           )}
           <button

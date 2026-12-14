@@ -1697,6 +1697,7 @@ button.icon-more {
 /* -------- spokes -------- */
 .star-edges {
   position: absolute;
+  z-index: 8;
   overflow: visible;
   pointer-events: none;
 }
@@ -1715,7 +1716,7 @@ button.icon-more {
 }
 .star-edge.hit {
   stroke: transparent;
-  stroke-width: 16;
+  stroke-width: 24;
   pointer-events: stroke;
   cursor: pointer;
 }

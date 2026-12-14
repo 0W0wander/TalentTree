@@ -681,7 +681,7 @@ export default function Page() {
 
   const hint = editMode
     ? "Names shown. Drag from a star onto another to hang the second one under it · right-click a solid line to cut it · double-click to open a whole branch."
-    : "Drag from a star onto another to hang that star under it · right-click any line to cut it, then drag that star where you want and drop it on another to connect · middle-click a category to show its goals · middle-click again to restore.";
+    : "Right-click a line, or right-click a star and choose Disconnect, to cut it free of the center. Drag a free star to move it, and drop it on another star to connect. Drag a connected star to draw a new line. Middle-click a category to show its goals.";
 
   const modeGoalCount = isHabitsMode ? habitGoalCount : goalCount;
   const modeGoalsId = isHabitsMode ? HABIT_GOALS_VIEW : GOALS_VIEW;
