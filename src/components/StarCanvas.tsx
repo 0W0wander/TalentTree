@@ -26,10 +26,17 @@ const SYNTH = "__star_center__";
 const MIN_SCALE = 0.08;
 const MAX_SCALE = 2.4;
 
-const RING0 = 260; // radius of the first ring (categories)
-const STEP = 200; // extra radius per deeper ring
-const WEDGE_PAD = 0.84; // keep gaps between category sectors
-const INNER_PAD = 0.07; // keep gaps between sibling sub-branches
+const RING0 = 240; // minimum radius of the first ring
+const MIN_STEP = 156; // minimum centre-to-centre step down a branch
+const NODE_GAP = 28; // clear pixels between neighbouring discs
+const WEDGE_PAD = 0.86; // keep gaps between category sectors
+const INNER_PAD = 0.08; // keep gaps between sibling sub-branches
+
+/** Distance from the origin where a disc of radius `nodeR` fits inside an angle. */
+function wedgeRadius(nodeR: number, theta: number): number {
+  const half = Math.min(Math.PI / 2, Math.max(1e-3, Math.abs(theta) / 2));
+  return (nodeR + NODE_GAP) / Math.sin(half);
+}
 
 const clamp = (v: number, lo: number, hi: number) =>
   Math.max(lo, Math.min(hi, v));
@@ -420,88 +427,164 @@ export default function StarCanvas({
       return 32;
     };
 
-    const leafCount = (id: string): number => {
+    const weightMemo = new Map<string, number>();
+    const leafWeight = (id: string, stack: Set<string>): number => {
+      const cached = weightMemo.get(id);
+      if (cached != null) return cached;
+      if (stack.has(id)) return 1;
+      stack.add(id);
       const kids = visibleChildren(id);
-      if (kids.length === 0) return 1;
-      let sum = 0;
-      for (const k of kids) sum += leafCount(k);
-      return sum;
+      let w = 1;
+      if (kids.length > 0) {
+        w = 0;
+        for (const k of kids) w += leafWeight(k, stack);
+        if (w < 1) w = 1;
+      }
+      stack.delete(id);
+      weightMemo.set(id, w);
+      return w;
     };
 
-    const place = (id: string, depth: number, a0: number, a1: number) => {
+    const place = (id: string, depth: number, a0: number, a1: number, minR: number) => {
       if (placed.has(id)) return;
+      const theta = Math.max(1e-3, a1 - a0);
       const ang = (a0 + a1) / 2;
-      const rad = depth === 0 ? 0 : RING0 + (depth - 1) * STEP;
+      const rNode = radiusOf(id, false);
+      const rad = Math.max(minR, wedgeRadius(rNode, theta));
       placed.set(id, {
         id,
         depth,
         x: Math.cos(ang) * rad,
         y: Math.sin(ang) * rad,
-        r: radiusOf(id, depth === 0),
+        r: rNode,
       });
       const kids = visibleChildren(id);
       if (kids.length === 0) return;
+      const weights = kids.map((k) => leafWeight(k, new Set()));
       let total = 0;
-      for (const k of kids) total += leafCount(k);
+      for (const w of weights) total += w;
       if (total <= 0) total = kids.length || 1;
-      const padA = (a1 - a0) * INNER_PAD;
+      const padA = theta * INNER_PAD;
       let lo = a0 + padA;
       let hi = a1 - padA;
       if (hi <= lo) {
         lo = a0;
         hi = a1;
       }
+      const inner = hi - lo;
       let a = lo;
-      for (const k of kids) {
-        const span = (hi - lo) * (leafCount(k) / total);
+      kids.forEach((k, i) => {
+        const span = inner * (weights[i]! / total);
+        const childR = radiusOf(k, false);
         parentOf.set(k, id);
-        place(k, depth + 1, a, a + span);
+        place(
+          k,
+          depth + 1,
+          a,
+          a + span,
+          rad + Math.max(MIN_STEP, rNode + childR + NODE_GAP)
+        );
         a += span;
-      }
+      });
     };
 
-    // Centre sits at the origin; categories take equal sectors so the
-    // star stays balanced however deep a single branch is expanded.
+    // Centre sits at the origin. Each icon then sits far enough out that
+    // its disc fits in its own wedge, so open branches no longer stack.
     placed.set(center, { id: center, depth: 0, x: 0, y: 0, r: radiusOf(center, true) });
-    const cks = centerChildren.filter(
-      (c) => nodeById.has(c) || (synthetic && nodeById.has(c))
-    );
-    const n = Math.max(1, cks.length);
-    cks.forEach((k, i) => {
-      const mid = -Math.PI / 2 + ((i + 0.5) / n) * Math.PI * 2;
-      const half = ((Math.PI * 2) / n) * 0.5 * WEDGE_PAD;
-      parentOf.set(k, center);
-      place(k, 1, mid - half, mid + half);
-    });
+    const cks = centerChildren.filter((c) => nodeById.has(c));
+    if (cks.length > 0) {
+      const centreR = radiusOf(center, true);
+      const sweep = (Math.PI * 2) / cks.length;
+      const half = sweep * 0.5 * WEDGE_PAD;
+      let ring = RING0;
+      for (const k of cks) {
+        ring = Math.max(ring, centreR + radiusOf(k, false) + NODE_GAP);
+        ring = Math.max(ring, wedgeRadius(radiusOf(k, false), half * 2));
+      }
+      cks.forEach((k, i) => {
+        const mid = -Math.PI / 2 + (i + 0.5) * sweep;
+        parentOf.set(k, center);
+        place(k, 1, mid - half, mid + half, ring);
+      });
+    }
 
-    const FLOAT_STEP = 150;
+    const floatingIds = new Set<string>();
     const placeFloat = (id: string, x: number, y: number) => {
       if (placed.has(id)) return;
+      floatingIds.add(id);
+      const rNode = radiusOf(id, false);
       placed.set(id, {
         id,
         depth: 1,
         x,
         y,
-        r: radiusOf(id, false),
+        r: rNode,
       });
       if (!isExpanded(id)) return;
       const kids = (childrenOf.get(id) ?? []).filter((kid) => {
         const child = nodeById.get(kid);
         return child && !child.detached;
       });
+      if (kids.length === 0) return;
+      let maxChild = 0;
+      for (const kid of kids) maxChild = Math.max(maxChild, radiusOf(kid, false));
+      const orbit = Math.max(
+        rNode + maxChild + NODE_GAP + 36,
+        (kids.length * (maxChild * 2 + NODE_GAP)) / (2 * Math.PI)
+      );
       kids.forEach((kid, i) => {
         const ang = -Math.PI / 2 + ((i + 0.5) / kids.length) * Math.PI * 2;
         parentOf.set(kid, id);
         placeFloat(
           kid,
-          x + Math.cos(ang) * FLOAT_STEP,
-          y + Math.sin(ang) * FLOAT_STEP
+          x + Math.cos(ang) * orbit,
+          y + Math.sin(ang) * orbit
         );
       });
     };
     for (const n of nodes) {
       if (!n.detached || placed.has(n.id)) continue;
       placeFloat(n.id, n.x, n.y);
+    }
+
+    // Catch anything the wedges still left touching — a free icon parked
+    // on the star, or two branches that grew into each other.
+    const spots = [...placed.values()];
+    for (let iter = 0; iter < 32; iter++) {
+      let moved = false;
+      for (let i = 0; i < spots.length; i++) {
+        for (let j = i + 1; j < spots.length; j++) {
+          const a = spots[i]!;
+          const b = spots[j]!;
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dist = Math.hypot(dx, dy) || 0.01;
+          const min = a.r + b.r + NODE_GAP;
+          if (dist >= min) continue;
+          const overlap = min - dist;
+          const ux = dx / dist;
+          const uy = dy / dist;
+          const aLocked = a.id === center;
+          const bLocked = b.id === center;
+          const aFloat = floatingIds.has(a.id);
+          const bFloat = floatingIds.has(b.id);
+          if (aLocked && bLocked) continue;
+          if (aLocked || (bFloat && !aFloat)) {
+            b.x += ux * overlap;
+            b.y += uy * overlap;
+          } else if (bLocked || (aFloat && !bFloat)) {
+            a.x -= ux * overlap;
+            a.y -= uy * overlap;
+          } else {
+            a.x -= ux * (overlap / 2);
+            a.y -= uy * (overlap / 2);
+            b.x += ux * (overlap / 2);
+            b.y += uy * (overlap / 2);
+          }
+          moved = true;
+        }
+      }
+      if (!moved) break;
     }
 
     let minX = Infinity;
