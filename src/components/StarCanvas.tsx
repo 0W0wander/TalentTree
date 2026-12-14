@@ -23,7 +23,7 @@ import { ICON_PRESETS, STATUS_META, resolveIcon } from "@/lib/presets";
 
 const SYNTH = "__star_center__";
 
-const MIN_SCALE = 0.25;
+const MIN_SCALE = 0.08;
 const MAX_SCALE = 2.4;
 
 const RING0 = 260; // radius of the first ring (categories)
@@ -75,6 +75,11 @@ type Props = {
   specs: Spec[];
   /** Title for the synthetic centre when several branches share the sky. */
   title: string;
+  /**
+   * Keep the synthetic hub (Everything, Goals) even when only one branch
+   * is still attached. Cutting spokes must not crown another icon.
+   */
+  anchorHub?: boolean;
   /** Show every node's name under it rather than only on hover. */
   showLabels?: boolean;
   onEditNode: (id: string) => void;
@@ -97,6 +102,7 @@ export default function StarCanvas({
   edges,
   specs,
   title,
+  anchorHub = false,
   showLabels = false,
   onEditNode,
   onCreateLinked,
@@ -180,11 +186,14 @@ export default function StarCanvas({
       if (a.y !== b.y) return a.y - b.y;
       return (a.title || "").localeCompare(b.title || "");
     });
-    const center = roots.length === 1 ? roots[0]!.id : SYNTH;
+    // One real root is the centre only on a single-tree tab. On Everything
+    // (and the goals boards) the hub stays put when branches are cut loose.
+    const center =
+      anchorHub || roots.length !== 1 ? SYNTH : roots[0]!.id;
     const centerChildren =
       center === SYNTH ? roots.map((r) => r.id) : childrenOf.get(center) ?? [];
     return { childrenOf, center, centerChildren };
-  }, [nodes, edges, specOrder]);
+  }, [nodes, edges, specOrder, anchorHub]);
 
   const synthetic = center === SYNTH;
 
@@ -193,13 +202,12 @@ export default function StarCanvas({
   const synthSpec = useMemo(() => {
     if (!synthetic) return undefined;
     const ids = new Set<string>();
-    for (const id of centerChildren) {
-      const s = nodeById.get(id)?.specId;
-      if (s) ids.add(s);
+    for (const n of nodes) {
+      if (n.specId) ids.add(n.specId);
     }
     if (ids.size !== 1) return undefined;
     return specById.get([...ids][0]!);
-  }, [synthetic, centerChildren, nodeById, specById]);
+  }, [synthetic, nodes, specById]);
 
   /* Reset the expansion state (back to a plain star) whenever the sky
      itself changes — a new specialization, mode, or goals board. */
@@ -295,6 +303,9 @@ export default function StarCanvas({
   } | null>(null);
   /** A cut should leave icons where they are and must not refit the camera. */
   const floatedRef = useRef(false);
+  /** After a new link, frame that parent and child instead of the whole sky. */
+  const focusRef = useRef<{ parent: string; child: string } | null>(null);
+  const prevParentOfRef = useRef<Map<string, string> | null>(null);
 
   const { placed, parentOf, bounds, layoutCenter } = useMemo(() => {
     const edgeIds = new Set(
@@ -623,24 +634,75 @@ export default function StarCanvas({
   }, [bounds]);
 
   // Re-frame only when the sky itself changes (new view / first paint) —
-  // never on a mere expand, so the user keeps their place. We read the
-  // latest `fit` through a ref so a changing bounds closure can't cancel
-  // the scheduled frame.
+  // never on a mere expand, so the user keeps their place. A fresh link
+  // is the exception: after the star lays out again, look at that link.
   const fitRef = useRef(fit);
   fitRef.current = fit;
   const framedFor = useRef<string | null>(null);
   useEffect(() => {
     const key = `${center}:${viewEpoch}`;
+    const reqNow = focusRef.current;
+    const prevParent = reqNow
+      ? prevParentOfRef.current?.get(reqNow.child)
+      : undefined;
+    if (framedFor.current === key && !reqNow) {
+      prevParentOfRef.current = parentOf;
+      return;
+    }
     // Set the guard inside the frame (not synchronously) so React Strict
     // Mode's mount/cleanup/mount cycle can't leave us guarded but unframed.
+    // Snapshot the previous parent before this frame, and only store the
+    // new one inside the frame — a strict-mode replay must still see the
+    // old parent so the new link is recognised.
     const raf = requestAnimationFrame(() => {
+      prevParentOfRef.current = parentOf;
+      const req = focusRef.current;
+      if (req) {
+        const parent = placed.get(req.parent);
+        const child = placed.get(req.child);
+        const landed = parentOf.get(req.child) === req.parent;
+        const changed = prevParent !== req.parent;
+        focusRef.current = null;
+        if (parent && child && landed && changed) {
+          const canvas = canvasRef.current;
+          if (canvas) {
+            const margin = 120;
+            const minX = Math.min(parent.x - parent.r, child.x - child.r) - 64;
+            const minY = Math.min(parent.y - parent.r, child.y - child.r) - 48;
+            const maxX = Math.max(parent.x + parent.r, child.x + child.r) + 64;
+            const maxY = Math.max(parent.y + parent.r, child.y + child.r) + 80;
+            const cw = canvas.clientWidth;
+            const ch = canvas.clientHeight;
+            const w = Math.max(80, maxX - minX);
+            const h = Math.max(80, maxY - minY);
+            const availW = Math.max(160, cw - margin * 2);
+            const availH = Math.max(160, ch - margin * 2);
+            const needed = Math.min(availW / w, availH / h);
+            let scale = viewRef.current.scale || 1;
+            if (Number.isFinite(needed) && needed < scale) {
+              scale = clamp(needed, MIN_SCALE, scale);
+            } else if (scale < 1.05 && Number.isFinite(needed)) {
+              scale = clamp(Math.min(needed, 1.05), MIN_SCALE, 1.05);
+            }
+            const cx = (minX + maxX) / 2;
+            const cy = (minY + maxY) / 2;
+            setView({
+              x: cw / 2 - cx * scale,
+              y: ch / 2 - cy * scale,
+              scale,
+            });
+          }
+          framedFor.current = key;
+          return;
+        }
+      }
       if (framedFor.current === key) return;
       framedFor.current = key;
       if (floatedRef.current) return;
       fitRef.current();
     });
     return () => cancelAnimationFrame(raf);
-  }, [center, viewEpoch]);
+  }, [center, viewEpoch, placed, parentOf]);
 
   /* ---------------- pan + zoom ---------------- */
   useEffect(() => {
@@ -707,8 +769,16 @@ export default function StarCanvas({
             };
           })();
           const over = hitAt(w.x, w.y, moving.id);
-          if (over) onConnectRef.current(over, moving.id);
-          else onPlaceRef.current(moving.id, moving.x, moving.y);
+          if (over) {
+            focusRef.current = { parent: over, child: moving.id };
+            onConnectRef.current(over, moving.id);
+            setExpanded((prev) => {
+              if (prev.has(over)) return prev;
+              const next = new Set(prev);
+              next.add(over);
+              return next;
+            });
+          } else onPlaceRef.current(moving.id, moving.x, moving.y);
           window.setTimeout(() => {
             suppressClick.current = false;
           }, 80);
@@ -721,7 +791,16 @@ export default function StarCanvas({
         if (linking.active) {
           const w = clientToWorldEvt(e.clientX, e.clientY);
           const over = hitAt(w.x, w.y, linking.id);
-          if (over) onConnectRef.current(linking.id, over);
+          if (over) {
+            focusRef.current = { parent: linking.id, child: over };
+            onConnectRef.current(linking.id, over);
+            setExpanded((prev) => {
+              if (prev.has(linking.id)) return prev;
+              const next = new Set(prev);
+              next.add(linking.id);
+              return next;
+            });
+          }
           setLink(null);
           setDropId(null);
           window.setTimeout(() => {
@@ -914,6 +993,7 @@ export default function StarCanvas({
   }, [ctxMenu, edgeMenu]);
 
   function attach(from: string, to: string) {
+    focusRef.current = { parent: from, child: to };
     onConnect(from, to);
     setExpanded((prev) => {
       const next = new Set(prev);
@@ -1330,7 +1410,7 @@ export default function StarCanvas({
         <button
           className="btn-steel !px-3 !py-1.5"
           onClick={fit}
-          title="Re-centre the constellation"
+          title="Show everything"
         >
           ⤢
         </button>

@@ -680,8 +680,8 @@ export default function Page() {
   }
 
   const hint = editMode
-    ? "Names shown. Drag from a star onto another to hang the second one under it · right-click a solid line to cut it · double-click to open a whole branch."
-    : "Right-click a line, or right-click a star and choose Disconnect, to cut it free of the center. Drag a free star to move it, and drop it on another star to connect. Drag a connected star to draw a new line. Middle-click a category to show its goals.";
+    ? "Names shown. Drag from a star onto another to hang the second one under it — the view follows that link. Right-click a solid line to cut it. Double-click to open a whole branch."
+    : "Right-click a line, or right-click a star and choose Disconnect, to cut it free. The centre stays put. Drop a star on another to connect, and the view moves to that link. Middle-click a category to show its goals.";
 
   const modeGoalCount = isHabitsMode ? habitGoalCount : goalCount;
   const modeGoalsId = isHabitsMode ? HABIT_GOALS_VIEW : GOALS_VIEW;
@@ -897,6 +897,9 @@ export default function Page() {
                 : modeSpecs
           }
           title={centerTitle}
+          anchorHub={
+            (!isHabitsMode && map.activeSpecId === ALL_SPECS) || isAnyGoalsView
+          }
           showLabels={editMode}
           onEditNode={openEditNode}
           onCreateLinked={createLinkedBox}
