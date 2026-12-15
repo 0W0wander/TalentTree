@@ -1774,7 +1774,7 @@ button.icon-more {
   display: flex;
   align-items: center;
   justify-content: center;
-  cursor: pointer;
+  cursor: grab;
   z-index: 2;
   transition: transform 0.16s ease;
 }

@@ -44,6 +44,11 @@ export default function Page() {
   const [target, setTarget] = useState<EditTarget>(null);
   const [specTarget, setSpecTarget] = useState<Spec | null>(null);
   const [viewEpoch, setViewEpoch] = useState(0);
+  const layoutUndo = useRef<Record<
+    string,
+    { x: number; y: number; detached?: boolean }
+  > | null>(null);
+  const [canUndoLayout, setCanUndoLayout] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const iconPackRef = useRef<HTMLInputElement>(null);
   const specScrollRef = useRef<HTMLDivElement>(null);
@@ -271,7 +276,52 @@ export default function Page() {
     setTarget({ node, isNew: false });
   }
 
+  function rememberLayout() {
+    const snap: Record<string, { x: number; y: number; detached?: boolean }> = {};
+    for (const n of map.nodes) {
+      snap[n.id] = { x: n.x, y: n.y, detached: n.detached };
+    }
+    layoutUndo.current = snap;
+    setCanUndoLayout(true);
+  }
+
+  function undoLayout() {
+    const snap = layoutUndo.current;
+    if (!snap) return;
+    setMap((m) => ({
+      ...m,
+      nodes: m.nodes.map((n) => {
+        const prev = snap[n.id];
+        return prev
+          ? { ...n, x: prev.x, y: prev.y, detached: prev.detached }
+          : n;
+      }),
+    }));
+    layoutUndo.current = null;
+    setCanUndoLayout(false);
+    setViewEpoch((v) => v + 1);
+  }
+
+  function applyPositions(spots: { id: string; x: number; y: number }[]) {
+    rememberLayout();
+    const bySource = new Map<string, { x: number; y: number }>();
+    for (const s of spots) {
+      const id = goalsViewSourceId(s.id);
+      if (!id) continue;
+      bySource.set(id, { x: Math.round(s.x), y: Math.round(s.y) });
+    }
+    setMap((m) => ({
+      ...m,
+      nodes: m.nodes.map((n) => {
+        const p = bySource.get(n.id);
+        return p ? { ...n, x: p.x, y: p.y } : n;
+      }),
+    }));
+    setViewEpoch((v) => v + 1);
+  }
+
   function organize() {
+    rememberLayout();
     setMap((m) => {
       const prepared =
         boardModeOf(m) === "habits"
@@ -490,7 +540,9 @@ export default function Page() {
     setMap((m) => ({
       ...m,
       nodes: m.nodes.map((n) =>
-        n.id === child ? { ...n, detached: true, x, y } : n
+        n.id === child
+          ? { ...n, detached: false, x: Math.round(x), y: Math.round(y) }
+          : n
       ),
       edges: m.edges.filter((e) => isSideEdge(e) || e.to !== child),
     }));
@@ -498,10 +550,11 @@ export default function Page() {
 
   function placeFloating(id: string, x: number, y: number) {
     const src = goalsViewSourceId(id);
+    if (!src) return;
     setMap((m) => ({
       ...m,
       nodes: m.nodes.map((n) =>
-        n.id === src ? { ...n, detached: true, x, y } : n
+        n.id === src ? { ...n, x: Math.round(x), y: Math.round(y) } : n
       ),
     }));
   }
@@ -680,8 +733,8 @@ export default function Page() {
   }
 
   const hint = editMode
-    ? "Names shown. Drag from a star onto another to hang the second one under it — the view follows that link. Right-click a solid line to cut it. Double-click to open a whole branch."
-    : "Right-click a line, or right-click a star and choose Disconnect, to cut it free. The centre stays put. Drop a star on another to connect, and the view moves to that link. Middle-click a category to show its goals.";
+    ? "Names shown. Drag any icon to move it — that spot is saved. Hold Shift and drag onto another icon to connect. Snap tries a star, and Undo puts your spots back."
+    : "Drag any icon to move it. The spot is saved. Hold Shift and drag onto another icon to draw a line. Snap tries a star layout you can undo.";
 
   const modeGoalCount = isHabitsMode ? habitGoalCount : goalCount;
   const modeGoalsId = isHabitsMode ? HABIT_GOALS_VIEW : GOALS_VIEW;
@@ -906,6 +959,9 @@ export default function Page() {
           onConnect={connectNodes}
           onCut={cutLine}
           onPlace={placeFloating}
+          onApplyPositions={applyPositions}
+          canUndo={canUndoLayout}
+          onUndo={undoLayout}
           onDeleteEdge={deleteEdge}
           onDeleteNode={deleteNode}
           onSetStatus={setNodeStatus}

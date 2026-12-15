@@ -12,13 +12,11 @@ import { isLabel, isSideEdge, roleOf } from "@/lib/types";
 import { ICON_PRESETS, STATUS_META, resolveIcon } from "@/lib/presets";
 
 /* ============================================================= */
-/*  Expandable constellation view.                               */
+/*  Constellation canvas.                                        */
 /*                                                               */
-/*  A central "star of everything" radiates spokes out to        */
-/*  category icons. Click a point to open its children;          */
-/*  double-click opens the whole branch. Click-hold and drag    */
-/*  from one icon onto another to bond them. Right-click sets   */
-/*  the border (golden = goal) or adds the next step.           */
+/*  Every icon stays where you dragged it, and that spot is     */
+/*  saved. Shift-drag draws a line. Snap builds a star layout   */
+/*  you can undo.                                                */
 /* ============================================================= */
 
 const SYNTH = "__star_center__";
@@ -95,8 +93,12 @@ type Props = {
   onConnect: (from: string, to: string) => void;
   /** Cut the spoke into this icon and leave it floating at x, y. */
   onCut: (childId: string, x: number, y: number) => void;
-  /** Park a floating icon after it is dragged onto empty space. */
+  /** Save a dragged icon at this spot. */
   onPlace: (id: string, x: number, y: number) => void;
+  /** Write a snapped layout onto the icons. The page keeps an undo copy. */
+  onApplyPositions?: (spots: { id: string; x: number; y: number }[]) => void;
+  canUndo?: boolean;
+  onUndo?: () => void;
   onDeleteEdge: (id: string) => void;
   onDeleteNode: (id: string) => void;
   onSetStatus: (id: string, status: NodeStatus) => void;
@@ -116,6 +118,9 @@ export default function StarCanvas({
   onConnect,
   onCut,
   onPlace,
+  onApplyPositions,
+  canUndo = false,
+  onUndo,
   onDeleteEdge,
   onDeleteNode,
   onSetStatus,
@@ -279,8 +284,15 @@ export default function StarCanvas({
     [center, expanded]
   );
 
+  /** While computing a snap, every child is laid out, not only open ones. */
+  const forceOpenRef = useRef(false);
+
   const visibleChildren = useCallback(
     (id: string): string[] => {
+      if (forceOpenRef.current) {
+        if (id === center && synthetic) return centerChildren;
+        return (childrenOf.get(id) ?? []).filter((c) => nodeById.has(c));
+      }
       if (goalFocus.has(id)) return goalsByCategory.get(id) ?? [];
       if (!isExpanded(id)) return [];
       if (id === center && synthetic) return centerChildren;
@@ -314,7 +326,55 @@ export default function StarCanvas({
   const focusRef = useRef<{ parent: string; child: string } | null>(null);
   const prevParentOfRef = useRef<Map<string, string> | null>(null);
 
-  const { placed, parentOf, bounds, layoutCenter } = useMemo(() => {
+  const arrangeTree = useCallback((mode: "free" | "radial") => {
+    if (mode === "free") {
+      const radiusOfFree = (id: string): number => {
+        const node = nodeById.get(id);
+        const role = node ? roleOf(node) : "item";
+        if (role === "group") return 40;
+        if (role === "subgroup") return 37;
+        if (role === "set") return 33;
+        return 32;
+      };
+      const placed = new Map<string, Placed>();
+      const parentOf = new Map<string, string>();
+      for (const e of edges) {
+        if (isSideEdge(e)) continue;
+        if (!nodeById.has(e.from) || !nodeById.has(e.to)) continue;
+        parentOf.set(e.to, e.from);
+      }
+      for (const n of nodes) {
+        placed.set(n.id, {
+          id: n.id,
+          depth: 0,
+          x: n.x,
+          y: n.y,
+          r: radiusOfFree(n.id),
+        });
+      }
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      placed.forEach((p) => {
+        minX = Math.min(minX, p.x - p.r);
+        minY = Math.min(minY, p.y - p.r);
+        maxX = Math.max(maxX, p.x + p.r);
+        maxY = Math.max(maxY, p.y + p.r);
+      });
+      if (!Number.isFinite(minX)) {
+        minX = -60;
+        minY = -60;
+        maxX = 60;
+        maxY = 60;
+      }
+      return {
+        placed,
+        parentOf,
+        bounds: { minX, minY, maxX, maxY },
+        layoutCenter: "",
+      };
+    }
     const edgeIds = new Set(
       edges
         .filter((e) => !isSideEdge(e))
@@ -613,6 +673,27 @@ export default function StarCanvas({
     return fresh;
   }, [edges, nodes, synthetic, center, centerChildren, visibleChildren, nodeById, childrenOf, expanded, goalFocus]);
 
+  const { placed, parentOf, bounds, layoutCenter } = useMemo(
+    () => arrangeTree("free"),
+    [arrangeTree]
+  );
+
+  function snapLayout() {
+    forceOpenRef.current = true;
+    let laid: ReturnType<typeof arrangeTree>;
+    try {
+      laid = arrangeTree("radial");
+    } finally {
+      forceOpenRef.current = false;
+    }
+    const spots: { id: string; x: number; y: number }[] = [];
+    laid.placed.forEach((p) => {
+      if (p.id === SYNTH) return;
+      spots.push({ id: p.id, x: p.x, y: p.y });
+    });
+    onApplyPositions?.(spots);
+  }
+
   const [floatDrag, setFloatDrag] = useState<{
     id: string;
     x: number;
@@ -643,21 +724,10 @@ export default function StarCanvas({
     if (!floatDrag) return placed;
     const origin = placed.get(floatDrag.id);
     if (!origin) return placed;
-    const dx = floatDrag.x - origin.x;
-    const dy = floatDrag.y - origin.y;
     const next = new Map(placed);
-    const stack = [floatDrag.id];
-    const seen = new Set<string>();
-    while (stack.length) {
-      const id = stack.pop()!;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const spot = next.get(id);
-      if (spot) next.set(id, { ...spot, x: spot.x + dx, y: spot.y + dy });
-      for (const kid of childrenOf.get(id) ?? []) stack.push(kid);
-    }
+    next.set(floatDrag.id, { ...origin, x: floatDrag.x, y: floatDrag.y });
     return next;
-  }, [placed, floatDrag, childrenOf]);
+  }, [placed, floatDrag]);
 
   const placedRef = useRef(viewPlaced);
   placedRef.current = viewPlaced;
@@ -851,17 +921,7 @@ export default function StarCanvas({
               y: (e.clientY - rect.top - v.y) / v.scale,
             };
           })();
-          const over = hitAt(w.x, w.y, moving.id);
-          if (over) {
-            focusRef.current = { parent: over, child: moving.id };
-            onConnectRef.current(over, moving.id);
-            setExpanded((prev) => {
-              if (prev.has(over)) return prev;
-              const next = new Set(prev);
-              next.add(over);
-              return next;
-            });
-          } else onPlaceRef.current(moving.id, moving.x, moving.y);
+          onPlaceRef.current(moving.id, moving.x, moving.y);
           window.setTimeout(() => {
             suppressClick.current = false;
           }, 80);
@@ -939,7 +999,6 @@ export default function StarCanvas({
   function onBackgroundPointerDown(e: React.PointerEvent) {
     if (e.button === 1) {
       e.preventDefault();
-      focusGoals(center);
       return;
     }
     if (e.button !== 0) return;
@@ -955,25 +1014,6 @@ export default function StarCanvas({
   }
 
   /* ---------------- node interactions ---------------- */
-  const toggle = useCallback(
-    (id: string) => {
-      if (id === center) {
-        // Clicking the heart of the star collapses everything back to it.
-        setExpanded(new Set());
-        return;
-      }
-      const kids = childrenOf.get(id) ?? [];
-      if (kids.length === 0) return;
-      setExpanded((prev) => {
-        const next = new Set(prev);
-        if (next.has(id)) next.delete(id);
-        else next.add(id);
-        return next;
-      });
-    },
-    [center, childrenOf]
-  );
-
   /**
    * Middle-click opens a category's goals in place. The rest of the star
    * stays put. Middle-click that category again to put the steps back.
@@ -996,43 +1036,8 @@ export default function StarCanvas({
     });
   }
 
-  function onNodeClick(id: string) {
-    if (suppressClick.current) {
-      suppressClick.current = false;
-      return;
-    }
-    if (clickTimer.current != null) return;
-    clickTimer.current = window.setTimeout(() => {
-      clickTimer.current = null;
-      toggle(id);
-    }, 200);
-  }
-
-  /** Open this icon and every nested branch under it. */
-  function expandAll(id: string) {
-    const seen = new Set<string>();
-    const open: string[] = [];
-    const kidsOf = (cur: string): string[] => {
-      if (cur === center && synthetic) return centerChildren;
-      return (childrenOf.get(cur) ?? []).filter((k) => nodeById.has(k));
-    };
-    const walk = (cur: string) => {
-      if (seen.has(cur)) return;
-      seen.add(cur);
-      const kids = kidsOf(cur);
-      if (kids.length === 0) return;
-      open.push(cur);
-      for (const k of kids) walk(k);
-    };
-    walk(id);
-    if (open.length === 0) return;
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      for (const x of open) next.add(x);
-      return next;
-    });
-    // The branch can sprawl past the screen; reframe once it has laid out.
-    requestAnimationFrame(() => fitRef.current());
+  function onNodeClick(_id: string) {
+    if (suppressClick.current) suppressClick.current = false;
   }
 
   function onNodeDoubleClick(id: string) {
@@ -1040,7 +1045,15 @@ export default function StarCanvas({
       window.clearTimeout(clickTimer.current);
       clickTimer.current = null;
     }
-    expandAll(id);
+    const p = placedRef.current.get(id);
+    const canvas = canvasRef.current;
+    if (!p || !canvas) return;
+    const scale = viewRef.current.scale || 1;
+    setView({
+      x: canvas.clientWidth / 2 - p.x * scale,
+      y: canvas.clientHeight / 2 - p.y * scale,
+      scale,
+    });
   }
 
   function onNodeContextMenu(e: React.MouseEvent, id: string) {
@@ -1216,7 +1229,6 @@ export default function StarCanvas({
   const placedList = Array.from(viewPlaced.values()).sort((a, b) => a.depth - b.depth);
   const ctxNode = ctxMenu ? nodeById.get(ctxMenu.id) : undefined;
   const ctxIsLabel = ctxNode ? isLabel(ctxNode) : false;
-  const ctxHasKids = ctxMenu ? (childrenOf.get(ctxMenu.id) ?? []).length > 0 : false;
 
   return (
     <div
@@ -1366,34 +1378,33 @@ export default function StarCanvas({
                 if (e.button === 1) {
                   e.preventDefault();
                   e.stopPropagation();
-                  focusGoals(p.id);
                   return;
                 }
                 if (e.button !== 0) return;
                 e.stopPropagation();
-                if (node?.detached) {
-                  e.preventDefault();
-                  floatDragRef.current = {
-                    id: p.id,
-                    sx: e.clientX,
-                    sy: e.clientY,
-                    ox: p.x,
-                    oy: p.y,
-                    x: p.x,
-                    y: p.y,
-                    moved: false,
-                  };
-                  linkGesture.current = null;
-                  return;
-                }
-                if (p.id !== SYNTH) {
+                if (p.id === SYNTH) return;
+                if (e.shiftKey) {
                   linkGesture.current = {
                     id: p.id,
                     sx: e.clientX,
                     sy: e.clientY,
                     active: false,
                   };
+                  floatDragRef.current = null;
+                  return;
                 }
+                e.preventDefault();
+                floatDragRef.current = {
+                  id: p.id,
+                  sx: e.clientX,
+                  sy: e.clientY,
+                  ox: p.x,
+                  oy: p.y,
+                  x: p.x,
+                  y: p.y,
+                  moved: false,
+                };
+                linkGesture.current = null;
               }}
               onAuxClick={(e) => {
                 if (e.button === 1) {
@@ -1429,11 +1440,6 @@ export default function StarCanvas({
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={iconFor(p.id, isCentre)} alt="" draggable={false} />
               </span>
-              {canOpen && !isCentre && (
-                <span className={`star-badge ${open ? "open" : ""}`}>
-                  {open ? "–" : "+"}
-                </span>
-              )}
               {showLabels && (
                 <span className="star-label-under">
                   {labelFor(p.id, isCentre)}
@@ -1497,6 +1503,22 @@ export default function StarCanvas({
         >
           ⤢
         </button>
+        <button
+          className="btn-steel !px-3 !py-1.5"
+          onClick={snapLayout}
+          title="Arrange these icons into a star. Undo puts your spots back."
+        >
+          Snap
+        </button>
+        {canUndo && (
+          <button
+            className="btn-steel !px-3 !py-1.5"
+            onClick={onUndo}
+            title="Put every icon back where it was before the last snap"
+          >
+            Undo
+          </button>
+        )}
       </div>
 
       <div className="absolute bottom-3 left-3 z-30 text-[11px] text-[#8b909b] pointer-events-none">
@@ -1555,18 +1577,6 @@ export default function StarCanvas({
               </div>
               <div className="node-menu-sep" />
             </>
-          )}
-          {ctxHasKids && (
-            <button
-              type="button"
-              className="node-menu-item"
-              onClick={() => {
-                toggle(ctxMenu.id);
-                setCtxMenu(null);
-              }}
-            >
-              {isExpanded(ctxMenu.id) ? "Collapse" : "Expand"}
-            </button>
           )}
           {ctxMenu.id !== layoutCenter &&
             ctxMenu.id !== center &&
