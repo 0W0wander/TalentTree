@@ -15,14 +15,43 @@ import { ICON_PRESETS, STATUS_META, resolveIcon } from "@/lib/presets";
 /*  Constellation canvas.                                        */
 /*                                                               */
 /*  Every icon stays where you dragged it, and that spot is     */
-/*  saved. Shift-drag draws a line. Snap builds a star layout   */
-/*  you can undo.                                                */
+/*  saved. Middle-drag draws a box to select several and drag   */
+/*  them together. Right-click sets size, border, and a habit H.*/
+/*  Shift-drag draws a line. Snap builds a star you can undo.   */
 /* ============================================================= */
 
 const SYNTH = "__star_center__";
 
 const MIN_SCALE = 0.08;
 const MAX_SCALE = 2.4;
+const MIN_ICON = 0.55;
+const MAX_ICON = 2.4;
+
+const BORDER_SWATCHES = [
+  "#8f9bb0",
+  "#f4d97b",
+  "#3fe36a",
+  "#4aa8f0",
+  "#c874e0",
+  "#e05a4f",
+  "#f2f2f2",
+  "#141414",
+];
+
+function iconScale(n: { scale?: number } | undefined): number {
+  const s = n?.scale;
+  if (typeof s !== "number" || !Number.isFinite(s)) return 1;
+  return Math.max(MIN_ICON, Math.min(MAX_ICON, s));
+}
+
+function glowOf(color: string): string {
+  const h = color.trim().replace("#", "");
+  if (!/^[0-9a-fA-F]{6}$/.test(h)) return "rgba(255,255,255,0.4)";
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, 0.55)`;
+}
 
 const RING0 = 240; // minimum radius of the first ring
 const MIN_STEP = 156; // minimum centre-to-centre step down a branch
@@ -93,15 +122,16 @@ type Props = {
   onConnect: (from: string, to: string) => void;
   /** Cut the spoke into this icon and leave it floating at x, y. */
   onCut: (childId: string, x: number, y: number) => void;
-  /** Save a dragged icon at this spot. */
-  onPlace: (id: string, x: number, y: number) => void;
+  /** Save dragged icons. One entry moves one icon; several move a selection. */
+  onMoveNodes: (spots: { id: string; x: number; y: number }[]) => void;
+  /** Size, border colour, habit mark, and status for one icon or a selection. */
+  onUpdateNodes: (ids: string[], recipe: (n: MapNode) => Partial<MapNode>) => void;
   /** Write a snapped layout onto the icons. The page keeps an undo copy. */
   onApplyPositions?: (spots: { id: string; x: number; y: number }[]) => void;
   canUndo?: boolean;
   onUndo?: () => void;
   onDeleteEdge: (id: string) => void;
   onDeleteNode: (id: string) => void;
-  onSetStatus: (id: string, status: NodeStatus) => void;
   /** Bumped by the page when the view changes, so we re-frame the sky. */
   viewEpoch?: number;
 };
@@ -117,13 +147,13 @@ export default function StarCanvas({
   onCreateLinked,
   onConnect,
   onCut,
-  onPlace,
+  onMoveNodes,
+  onUpdateNodes,
   onApplyPositions,
   canUndo = false,
   onUndo,
   onDeleteEdge,
   onDeleteNode,
-  onSetStatus,
   viewEpoch = 0,
 }: Props) {
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -236,28 +266,8 @@ export default function StarCanvas({
     setHover(null);
   }, [center]);
 
-  /** First-ring category for a node, and the goals hiding under each category. */
-  const { categoryOf, goalsByCategory } = useMemo(() => {
-    const up = new Map<string, string>();
-    for (const [parent, kids] of childrenOf) {
-      for (const kid of kids) up.set(kid, parent);
-    }
-    for (const id of centerChildren) up.set(id, center);
-
-    const categoryOf = (id: string): string | null => {
-      if (id === center || id === SYNTH) return null;
-      let cur = id;
-      const seen = new Set<string>();
-      while (cur && !seen.has(cur)) {
-        if (centerChildren.includes(cur)) return cur;
-        seen.add(cur);
-        const parent = up.get(cur);
-        if (!parent || parent === center || parent === SYNTH) break;
-        cur = parent;
-      }
-      return centerChildren.includes(id) ? id : null;
-    };
-
+  /** Goals hiding under each first-ring category. Used only by Snap. */
+  const goalsByCategory = useMemo(() => {
     const goalsByCategory = new Map<string, string[]>();
     const goalsUnder = (categoryId: string): string[] => {
       const out: string[] = [];
@@ -276,8 +286,8 @@ export default function StarCanvas({
       return out;
     };
     for (const id of centerChildren) goalsByCategory.set(id, goalsUnder(id));
-    return { categoryOf, goalsByCategory };
-  }, [childrenOf, centerChildren, center, nodeById]);
+    return goalsByCategory;
+  }, [childrenOf, centerChildren, nodeById]);
 
   const isExpanded = useCallback(
     (id: string) => id === center || expanded.has(id),
@@ -331,10 +341,9 @@ export default function StarCanvas({
       const radiusOfFree = (id: string): number => {
         const node = nodeById.get(id);
         const role = node ? roleOf(node) : "item";
-        if (role === "group") return 40;
-        if (role === "subgroup") return 37;
-        if (role === "set") return 33;
-        return 32;
+        const base =
+          role === "group" ? 40 : role === "subgroup" ? 37 : role === "set" ? 33 : 32;
+        return base * iconScale(node);
       };
       const placed = new Map<string, Placed>();
       const parentOf = new Map<string, string>();
@@ -481,10 +490,9 @@ export default function StarCanvas({
       if (isCentre) return synthetic ? 54 : 48;
       const node = nodeById.get(id);
       const role = node ? roleOf(node) : "item";
-      if (role === "group") return 40;
-      if (role === "subgroup") return 37;
-      if (role === "set") return 33;
-      return 32;
+      const base =
+        role === "group" ? 40 : role === "subgroup" ? 37 : role === "set" ? 33 : 32;
+      return base * iconScale(node);
     };
 
     const weightMemo = new Map<string, number>();
@@ -694,20 +702,35 @@ export default function StarCanvas({
     onApplyPositions?.(spots);
   }
 
-  const [floatDrag, setFloatDrag] = useState<{
-    id: string;
-    x: number;
-    y: number;
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const boardKey = nodes.map((n) => n.id).join("\0");
+  useEffect(() => {
+    setSelected(new Set());
+  }, [boardKey]);
+  const [marquee, setMarquee] = useState<{
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
   } | null>(null);
-  const floatDragRef = useRef<{
-    id: string;
+  const marqueeRef = useRef<{
     sx: number;
     sy: number;
-    ox: number;
-    oy: number;
     x: number;
     y: number;
     moved: boolean;
+    base: string[];
+  } | null>(null);
+  const [floatDrag, setFloatDrag] = useState<{
+    members: { id: string; x: number; y: number }[];
+  } | null>(null);
+  const floatDragRef = useRef<{
+    sx: number;
+    sy: number;
+    moved: boolean;
+    members: { id: string; ox: number; oy: number; x: number; y: number }[];
   } | null>(null);
   const linkGesture = useRef<{
     id: string;
@@ -715,17 +738,18 @@ export default function StarCanvas({
     sy: number;
     active: boolean;
   } | null>(null);
-  const onPlaceRef = useRef(onPlace);
+  const onMoveNodesRef = useRef(onMoveNodes);
   const onConnectRef = useRef(onConnect);
-  onPlaceRef.current = onPlace;
+  onMoveNodesRef.current = onMoveNodes;
   onConnectRef.current = onConnect;
 
   const viewPlaced = useMemo(() => {
     if (!floatDrag) return placed;
-    const origin = placed.get(floatDrag.id);
-    if (!origin) return placed;
     const next = new Map(placed);
-    next.set(floatDrag.id, { ...origin, x: floatDrag.x, y: floatDrag.y });
+    for (const m of floatDrag.members) {
+      const origin = next.get(m.id);
+      if (origin) next.set(m.id, { ...origin, x: m.x, y: m.y });
+    }
     return next;
   }, [placed, floatDrag]);
 
@@ -869,16 +893,61 @@ export default function StarCanvas({
         y: (clientY - rect.top - v.y) / (v.scale || 1),
       };
     }
+    function hitsInBox(sx: number, sy: number, ex: number, ey: number): string[] {
+      const a = clientToWorldEvt(sx, sy);
+      const b = clientToWorldEvt(ex, ey);
+      const minX = Math.min(a.x, b.x);
+      const maxX = Math.max(a.x, b.x);
+      const minY = Math.min(a.y, b.y);
+      const maxY = Math.max(a.y, b.y);
+      const ids: string[] = [];
+      placedRef.current.forEach((p) => {
+        if (p.id === SYNTH) return;
+        const cx = Math.max(minX, Math.min(maxX, p.x));
+        const cy = Math.max(minY, Math.min(maxY, p.y));
+        if (Math.hypot(p.x - cx, p.y - cy) <= p.r) ids.push(p.id);
+      });
+      return ids;
+    }
+    function paintMarquee(box: { sx: number; sy: number; x: number; y: number }) {
+      const canvas = canvasRef.current;
+      const rect = canvas?.getBoundingClientRect();
+      const ox = rect?.left ?? 0;
+      const oy = rect?.top ?? 0;
+      setMarquee({
+        x0: box.sx - ox,
+        y0: box.sy - oy,
+        x1: box.x - ox,
+        y1: box.y - oy,
+      });
+    }
     function onMove(e: PointerEvent) {
+      const box = marqueeRef.current;
+      if (box) {
+        box.x = e.clientX;
+        box.y = e.clientY;
+        if (Math.hypot(e.clientX - box.sx, e.clientY - box.sy) > 4) box.moved = true;
+        paintMarquee(box);
+        if (box.moved) {
+          setSelected(new Set([...box.base, ...hitsInBox(box.sx, box.sy, box.x, box.y)]));
+        }
+        return;
+      }
       const moving = floatDragRef.current;
       if (moving) {
         const sc = viewRef.current.scale || 1;
-        moving.x = moving.ox + (e.clientX - moving.sx) / sc;
-        moving.y = moving.oy + (e.clientY - moving.sy) / sc;
+        const dx = (e.clientX - moving.sx) / sc;
+        const dy = (e.clientY - moving.sy) / sc;
         if (Math.hypot(e.clientX - moving.sx, e.clientY - moving.sy) > 4) {
           moving.moved = true;
         }
-        setFloatDrag({ id: moving.id, x: moving.x, y: moving.y });
+        for (const m of moving.members) {
+          m.x = m.ox + dx;
+          m.y = m.oy + dy;
+        }
+        setFloatDrag({
+          members: moving.members.map((m) => ({ id: m.id, x: m.x, y: m.y })),
+        });
         return;
       }
       const linking = linkGesture.current;
@@ -905,23 +974,28 @@ export default function StarCanvas({
       setView((v) => ({ ...v, x: d.ox + dx, y: d.oy + dy }));
     }
     function onUp(e: PointerEvent) {
+      const box = marqueeRef.current;
+      if (box) {
+        marqueeRef.current = null;
+        setMarquee(null);
+        if (box.moved) {
+          suppressClick.current = true;
+          setSelected(new Set([...box.base, ...hitsInBox(box.sx, box.sy, box.x, box.y)]));
+          window.setTimeout(() => {
+            suppressClick.current = false;
+          }, 80);
+        }
+        return;
+      }
       const moving = floatDragRef.current;
       if (moving) {
         floatDragRef.current = null;
         setFloatDrag(null);
         if (moving.moved) {
           suppressClick.current = true;
-          const w = (() => {
-            const canvas = canvasRef.current;
-            if (!canvas) return { x: moving.x, y: moving.y };
-            const rect = canvas.getBoundingClientRect();
-            const v = viewRef.current;
-            return {
-              x: (e.clientX - rect.left - v.x) / v.scale,
-              y: (e.clientY - rect.top - v.y) / v.scale,
-            };
-          })();
-          onPlaceRef.current(moving.id, moving.x, moving.y);
+          onMoveNodesRef.current(
+            moving.members.map((m) => ({ id: m.id, x: m.x, y: m.y }))
+          );
           window.setTimeout(() => {
             suppressClick.current = false;
           }, 80);
@@ -952,8 +1026,11 @@ export default function StarCanvas({
         }
         return;
       }
+      const d = pan.current;
+      const panMoved = d?.moved ?? false;
       pan.current = null;
       setPanning(false);
+      if (d && !panMoved) setSelected(new Set());
     }
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
@@ -996,9 +1073,32 @@ export default function StarCanvas({
     });
   }
 
+  function beginMarquee(e: { clientX: number; clientY: number; shiftKey: boolean }) {
+    marqueeRef.current = {
+      sx: e.clientX,
+      sy: e.clientY,
+      x: e.clientX,
+      y: e.clientY,
+      moved: false,
+      base: e.shiftKey ? [...selectedRef.current] : [],
+    };
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const ox = rect?.left ?? 0;
+    const oy = rect?.top ?? 0;
+    setMarquee({
+      x0: e.clientX - ox,
+      y0: e.clientY - oy,
+      x1: e.clientX - ox,
+      y1: e.clientY - oy,
+    });
+  }
+
   function onBackgroundPointerDown(e: React.PointerEvent) {
     if (e.button === 1) {
       e.preventDefault();
+      setCtxMenu(null);
+      setEdgeMenu(null);
+      beginMarquee(e);
       return;
     }
     if (e.button !== 0) return;
@@ -1014,30 +1114,12 @@ export default function StarCanvas({
   }
 
   /* ---------------- node interactions ---------------- */
-  /**
-   * Middle-click opens a category's goals in place. The rest of the star
-   * stays put. Middle-click that category again to put the steps back.
-   * Middle-click the centre to do this for every category.
-   */
-  function focusGoals(id: string) {
-    setGoalFocus((prev) => {
-      const next = new Set(prev);
-      if (id === center || id === SYNTH) {
-        const allOn =
-          centerChildren.length > 0 &&
-          centerChildren.every((c) => next.has(c));
-        return allOn ? new Set() : new Set(centerChildren);
-      }
-      const cat = categoryOf(id);
-      if (!cat) return prev;
-      if (next.has(cat)) next.delete(cat);
-      else next.add(cat);
-      return next;
-    });
-  }
-
-  function onNodeClick(_id: string) {
-    if (suppressClick.current) suppressClick.current = false;
+  function onNodeClick(id: string) {
+    if (suppressClick.current) {
+      suppressClick.current = false;
+      return;
+    }
+    setSelected(new Set([id]));
   }
 
   function onNodeDoubleClick(id: string) {
@@ -1063,6 +1145,7 @@ export default function StarCanvas({
     pan.current = null;
     setPanning(false);
     setEdgeMenu(null);
+    if (!selectedRef.current.has(id)) setSelected(new Set([id]));
     setCtxMenu({ id, x: e.clientX, y: e.clientY });
   }
 
@@ -1074,7 +1157,9 @@ export default function StarCanvas({
         setEdgeMenu(null);
       }
     }
-    function close() {
+    function close(e: Event) {
+      const t = e.target;
+      if (t instanceof Element && t.closest(".node-menu")) return;
       setCtxMenu(null);
       setEdgeMenu(null);
     }
@@ -1229,6 +1314,14 @@ export default function StarCanvas({
   const placedList = Array.from(viewPlaced.values()).sort((a, b) => a.depth - b.depth);
   const ctxNode = ctxMenu ? nodeById.get(ctxMenu.id) : undefined;
   const ctxIsLabel = ctxNode ? isLabel(ctxNode) : false;
+  const menuIds =
+    ctxMenu && selected.has(ctxMenu.id)
+      ? [...selected]
+      : ctxMenu
+        ? [ctxMenu.id]
+        : [];
+  const habitOn =
+    menuIds.length > 0 && menuIds.every((id) => nodeById.get(id)?.habit);
 
   return (
     <div
@@ -1357,9 +1450,11 @@ export default function StarCanvas({
             hover?.id === p.id ? "is-hover" : "",
             link?.from === p.id ? "is-source" : "",
             dropId === p.id ? "is-drop" : "",
+            selected.has(p.id) ? "is-selected" : "",
           ]
             .filter(Boolean)
             .join(" ");
+          const border = node?.border;
           return (
             <div
               key={p.id}
@@ -1373,15 +1468,26 @@ export default function StarCanvas({
                 top: p.y - p.r,
                 width: p.r * 2,
                 height: p.r * 2,
+                ...(border
+                  ? ({
+                      "--edge": border,
+                      "--glow": glowOf(border),
+                    } as React.CSSProperties)
+                  : null),
               }}
               onPointerDown={(e) => {
                 if (e.button === 1) {
                   e.preventDefault();
                   e.stopPropagation();
+                  setCtxMenu(null);
+                  setEdgeMenu(null);
+                  if (p.id !== SYNTH) beginMarquee(e);
                   return;
                 }
                 if (e.button !== 0) return;
                 e.stopPropagation();
+                setCtxMenu(null);
+                setEdgeMenu(null);
                 if (p.id === SYNTH) return;
                 if (e.shiftKey) {
                   linkGesture.current = {
@@ -1394,15 +1500,18 @@ export default function StarCanvas({
                   return;
                 }
                 e.preventDefault();
+                const already = selectedRef.current.has(p.id);
+                const ids = already ? [...selectedRef.current] : [p.id];
+                if (!already) setSelected(new Set([p.id]));
                 floatDragRef.current = {
-                  id: p.id,
                   sx: e.clientX,
                   sy: e.clientY,
-                  ox: p.x,
-                  oy: p.y,
-                  x: p.x,
-                  y: p.y,
                   moved: false,
+                  members: ids.flatMap((id) => {
+                    const spot = placedRef.current.get(id);
+                    if (!spot) return [];
+                    return [{ id, ox: spot.x, oy: spot.y, x: spot.x, y: spot.y }];
+                  }),
                 };
                 linkGesture.current = null;
               }}
@@ -1435,6 +1544,16 @@ export default function StarCanvas({
                 setHover((h) => (h?.id === p.id ? null : h))
               }
             >
+              {selected.has(p.id) && <span className="star-select" />}
+              {node?.habit && (
+                <span
+                  className="star-habit"
+                  title="Habit — a step toward the next goal"
+                  style={{ fontSize: Math.max(10, p.r * 0.46) }}
+                >
+                  H
+                </span>
+              )}
               <span className="star-halo" />
               <span className="star-disc">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -1450,6 +1569,18 @@ export default function StarCanvas({
         })}
       </div>
 
+      {marquee && (
+        <div
+          className="star-marquee"
+          style={{
+            left: Math.min(marquee.x0, marquee.x1),
+            top: Math.min(marquee.y0, marquee.y1),
+            width: Math.abs(marquee.x1 - marquee.x0),
+            height: Math.abs(marquee.y1 - marquee.y0),
+          }}
+        />
+      )}
+
       {hover && !showLabels && (
         <div
           className="star-tip"
@@ -1463,6 +1594,9 @@ export default function StarCanvas({
             if (!node) return null;
             return (
               <>
+                {node.habit ? (
+                  <span className="star-tip-note">Habit</span>
+                ) : null}
                 {node.note ? (
                   <span className="star-tip-note">{node.note}</span>
                 ) : null}
@@ -1525,9 +1659,7 @@ export default function StarCanvas({
         {Math.round(view.scale * 100)}%
       </div>
       {goalFocus.size > 0 && (
-        <div className="star-focus-note">
-          Goals only · middle-click to restore
-        </div>
+        <div className="star-focus-note">Goals only</div>
       )}
 
       {edgeMenu && (
@@ -1556,20 +1688,23 @@ export default function StarCanvas({
           style={{ left: ctxMenu.x, top: ctxMenu.y }}
           onPointerDown={(e) => e.stopPropagation()}
         >
+          {menuIds.length > 1 && (
+            <div className="node-menu-head">{menuIds.length} icons</div>
+          )}
           {!ctxIsLabel && (
             <>
-              <div className="node-menu-head">Set the border</div>
+              <div className="node-menu-head">Status</div>
               <div className="star-status-row">
                 {STATUS_RING.map((s) => (
                   <button
                     key={s}
                     type="button"
                     className={`star-status-dot ${s} ${
-                      ctxNode.status === s ? "on" : ""
+                      menuIds.length === 1 && ctxNode.status === s ? "on" : ""
                     }`}
                     title={s === "goal" ? "My goal (golden)" : STATUS_META[s].label}
                     onClick={() => {
-                      onSetStatus(ctxMenu.id, s);
+                      onUpdateNodes(menuIds, () => ({ status: s }));
                       setCtxMenu(null);
                     }}
                   />
@@ -1578,6 +1713,85 @@ export default function StarCanvas({
               <div className="node-menu-sep" />
             </>
           )}
+          <div className="node-menu-head">Size</div>
+          <div className="star-size-row">
+            <button
+              type="button"
+              className="node-menu-item"
+              onClick={() =>
+                onUpdateNodes(menuIds, (n) => ({
+                  scale:
+                    Math.round(
+                      Math.max(MIN_ICON, Math.min(MAX_ICON, (n.scale ?? 1) / 1.18)) * 100
+                    ) / 100,
+                }))
+              }
+            >
+              Smaller
+            </button>
+            <button
+              type="button"
+              className="node-menu-item"
+              onClick={() =>
+                onUpdateNodes(menuIds, (n) => ({
+                  scale:
+                    Math.round(
+                      Math.max(MIN_ICON, Math.min(MAX_ICON, (n.scale ?? 1) * 1.18)) * 100
+                    ) / 100,
+                }))
+              }
+            >
+              Bigger
+            </button>
+          </div>
+          <div className="node-menu-head">Border color</div>
+          <div className="star-swatch-row">
+            {BORDER_SWATCHES.map((c) => (
+              <button
+                key={c}
+                type="button"
+                className={`star-swatch ${ctxNode.border === c ? "on" : ""}`}
+                style={{ background: c }}
+                title="Border color"
+                onClick={() => onUpdateNodes(menuIds, () => ({ border: c }))}
+              />
+            ))}
+            <label className="star-swatch pick" title="Pick a color">
+              <input
+                type="color"
+                aria-label="Pick a border color"
+                value={
+                  ctxNode.border && /^#[0-9a-fA-F]{6}$/.test(ctxNode.border)
+                    ? ctxNode.border
+                    : "#8f9bb0"
+                }
+                onChange={(e) =>
+                  onUpdateNodes(menuIds, () => ({ border: e.target.value }))
+                }
+              />
+            </label>
+          </div>
+          <button
+            type="button"
+            className="node-menu-item"
+            onClick={() => {
+              onUpdateNodes(menuIds, () => ({ border: undefined }));
+              setCtxMenu(null);
+            }}
+          >
+            Use status color
+          </button>
+          <button
+            type="button"
+            className="node-menu-item"
+            onClick={() => {
+              onUpdateNodes(menuIds, () => ({ habit: habitOn ? undefined : true }));
+              setCtxMenu(null);
+            }}
+          >
+            {habitOn ? "Remove habit H" : "Habit H"}
+          </button>
+          <div className="node-menu-sep" />
           {ctxMenu.id !== layoutCenter &&
             ctxMenu.id !== center &&
             !ctxNode.detached && (

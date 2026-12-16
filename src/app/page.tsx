@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
-import type { BoardMode, MindMap, MapNode, NodeRole, NodeStatus, Spec, EdgeKind } from "@/lib/types";
+import type { BoardMode, MindMap, MapNode, NodeRole, Spec, EdgeKind } from "@/lib/types";
 import { ALL_SPECS, GOALS_VIEW, HABIT_GOALS_VIEW, HABIT_HUB_ID, boardModeOf, isGoalsBoard, isHabitSpec, isLabel, isSideEdge, isVirtualSpec, roleOf, specInMode } from "@/lib/types";
 import {
   ACCENT_PRESETS,
@@ -231,12 +231,22 @@ export default function Page() {
     setTarget(null);
   }
 
-  /** Recolor a node's border straight from the constellation right-click. */
-  function setNodeStatus(id: string, status: NodeStatus) {
-    const src = goalsViewSourceId(id);
+  /** Size, border, habit mark, and status. Applies to every selected icon. */
+  function updateNodes(
+    ids: string[],
+    recipe: (n: MapNode) => Partial<MapNode>
+  ) {
+    const set = new Set<string>();
+    for (const id of ids) {
+      const src = goalsViewSourceId(id);
+      if (src) set.add(src);
+    }
+    if (set.size === 0) return;
     setMap((m) => ({
       ...m,
-      nodes: m.nodes.map((n) => (n.id === src ? { ...n, status } : n)),
+      nodes: m.nodes.map((n) =>
+        set.has(n.id) ? { ...n, ...recipe(n) } : n
+      ),
     }));
   }
 
@@ -548,14 +558,20 @@ export default function Page() {
     }));
   }
 
-  function placeFloating(id: string, x: number, y: number) {
-    const src = goalsViewSourceId(id);
-    if (!src) return;
+  function moveNodes(spots: { id: string; x: number; y: number }[]) {
+    const bySource = new Map<string, { x: number; y: number }>();
+    for (const s of spots) {
+      const id = goalsViewSourceId(s.id);
+      if (!id) continue;
+      bySource.set(id, { x: Math.round(s.x), y: Math.round(s.y) });
+    }
+    if (bySource.size === 0) return;
     setMap((m) => ({
       ...m,
-      nodes: m.nodes.map((n) =>
-        n.id === src ? { ...n, x: Math.round(x), y: Math.round(y) } : n
-      ),
+      nodes: m.nodes.map((n) => {
+        const p = bySource.get(n.id);
+        return p ? { ...n, x: p.x, y: p.y } : n;
+      }),
     }));
   }
 
@@ -733,8 +749,8 @@ export default function Page() {
   }
 
   const hint = editMode
-    ? "Names shown. Drag any icon to move it — that spot is saved. Hold Shift and drag onto another icon to connect. Snap tries a star, and Undo puts your spots back."
-    : "Drag any icon to move it. The spot is saved. Hold Shift and drag onto another icon to draw a line. Snap tries a star layout you can undo.";
+    ? "Names shown. Drag an icon to move it. Middle-drag a box to select several, then drag one to move them together. Right-click for size, border, and a habit H. Shift-drag connects. Snap tries a star, and Undo puts your spots back."
+    : "Drag an icon to move it. Middle-drag a box to select several, then drag one to move them together. Right-click for size, border, and a habit H. Shift-drag draws a line. Snap tries a star you can undo.";
 
   const modeGoalCount = isHabitsMode ? habitGoalCount : goalCount;
   const modeGoalsId = isHabitsMode ? HABIT_GOALS_VIEW : GOALS_VIEW;
@@ -958,13 +974,13 @@ export default function Page() {
           onCreateLinked={createLinkedBox}
           onConnect={connectNodes}
           onCut={cutLine}
-          onPlace={placeFloating}
+          onMoveNodes={moveNodes}
+          onUpdateNodes={updateNodes}
           onApplyPositions={applyPositions}
           canUndo={canUndoLayout}
           onUndo={undoLayout}
           onDeleteEdge={deleteEdge}
           onDeleteNode={deleteNode}
-          onSetStatus={setNodeStatus}
           viewEpoch={viewEpoch}
         />
       </section>

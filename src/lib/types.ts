@@ -34,6 +34,12 @@ export type MapNode = {
   y: number;
   /** Cut free of the star. Drawn at x,y until it is attached again. */
   detached?: boolean;
+  /** Icon size. 1 is the usual disc. */
+  scale?: number;
+  /** Custom border colour. Overrides the status ring when set. */
+  border?: string;
+  /** Small H in front of the icon: a habit practiced toward the next goal. */
+  habit?: boolean;
   /** Optional fixed width override (px). */
   w?: number;
 };

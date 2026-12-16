@@ -25,6 +25,14 @@ function normalize(parsed: MindMap): MindMap {
         : undefined,
     nodes: nodes.map((n) => {
       const role = roleOf(n);
+      const scale =
+        typeof n.scale === "number" && Number.isFinite(n.scale)
+          ? Math.min(2.4, Math.max(0.55, n.scale))
+          : undefined;
+      const border =
+        typeof n.border === "string" && n.border.trim()
+          ? n.border.trim().slice(0, 32)
+          : undefined;
       return {
         ...n,
         status: n.status ?? "neutral",
@@ -33,6 +41,9 @@ function normalize(parsed: MindMap): MindMap {
         specId: n.specId,
         x: Number.isFinite(n.x) ? n.x : 0,
         y: Number.isFinite(n.y) ? n.y : 0,
+        scale,
+        border,
+        habit: n.habit === true ? true : undefined,
       };
     }),
     edges: edges.map((e) => ({
